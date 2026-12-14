@@ -1,0 +1,450 @@
+#!/usr/bin/env python3
+"""
+Lakers Game Recorder v1
+Runs nightly on the cloud VM (Contabo VPS). Finds yesterday's Lakers game on
+nba.com, plays the full replay in Chrome (logged into League Pass), records it
+with OBS, moves the finished MP4 to the Google Drive folder, and logs everything.
+
+Usage (from C:\\LakersRecorder):
+    python record_lakers.py              # nightly run: yesterday's game, ~3h record
+    python record_lakers.py --test       # test run: 90 seconds only
+    python record_lakers.py --date 2026-12-06   # record a specific past game
+
+Needs: Python 3.11+, `pip install playwright`, Google Chrome (logged into
+nba.com / League Pass), OBS Studio, Google Drive for Desktop.
+Config lives in the CONFIG section below -- edit the paths to match your VM.
+"""
+
+import json
+import logging
+import os
+import subprocess
+import sys
+import time
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+# ---------------------------------------------------------------- CONFIG ---
+# Edit these three paths to match the VM. Everything else can stay as-is.
+SCRIPT_DIR = Path(__file__).resolve().parent
+RECORD_DIR = Path(r"C:\Recordings")          # OBS output folder
+DRIVE_DIR = Path(r"G:\My Drive\Lakers Games")  # Google Drive folder (check drive letter!)
+OBS_PATH = Path(r"C:\Program Files\obs-studio\bin\64bit\obs64.exe")
+CHROME_PROFILE = str(SCRIPT_DIR / "chrome-profile")  # dedicated profile: Chrome refuses DevTools on the default profile
+
+LOG_DIR = SCRIPT_DIR / "logs"
+DONE_FILE = SCRIPT_DIR / "recorded.txt"
+SCHEDULE_FILE = SCRIPT_DIR / "schedule-2026-27-rest.json"
+
+FULL_RECORD_SECONDS = 3 * 3600 + 300   # 3h05m: covers OT, stops after the game
+TEST_RECORD_SECONDS = 90
+
+SCHEDULE_URL = "https://www.nba.com/lakers/schedule"
+
+# Opponent tricode -> names that may appear on the schedule page row.
+OPP_NAMES = {
+    "UTAH": ["Utah", "Jazz", "UTAH"], "NO": ["New Orleans", "Pelicans", "NO"],
+    "MIN": ["Minnesota", "Timberwolves", "MIN"], "DEN": ["Denver", "Nuggets", "DEN"],
+    "IND": ["Indiana", "Pacers", "IND"], "PHI": ["Philadelphia", "76ers", "PHI"],
+    "MEM": ["Memphis", "Grizzlies", "MEM"], "HOU": ["Houston", "Rockets", "HOU"],
+    "CHI": ["Chicago", "Bulls", "CHI"], "TOR": ["Toronto", "Raptors", "TOR"],
+    "WSH": ["Washington", "Wizards", "WSH"], "BOS": ["Boston", "Celtics", "BOS"],
+    "DET": ["Detroit", "Pistons", "DET"], "LAC": ["LA Clippers", "Clippers", "LAC"],
+    "POR": ["Portland", "Trail Blazers", "POR"], "ORL": ["Orlando", "Magic", "ORL"],
+    "MIL": ["Milwaukee", "Bucks", "MIL"], "SAC": ["Sacramento", "Kings", "SAC"],
+    "GS": ["Golden State", "Warriors", "GS"], "OKC": ["Oklahoma City", "Thunder", "OKC"],
+    "NY": ["New York", "Knicks", "NY"], "CHA": ["Charlotte", "Hornets", "CHA"],
+    "BKN": ["Brooklyn", "Nets", "BKN"], "SA": ["San Antonio", "Spurs", "SA"],
+    "PHX": ["Phoenix", "Suns", "PHX"], "DAL": ["Dallas", "Mavericks", "DAL"],
+    "MIA": ["Miami", "Heat", "MIA"], "CLE": ["Cleveland", "Cavaliers", "CLE"],
+    "ATL": ["Atlanta", "Hawks", "ATL"],
+}
+
+# ESPN opp code -> NBA tricode used in /game/ URL slugs (uta-vs-lal-...)
+TRICODES = {"UTAH": "uta", "NO": "nop", "GS": "gsw", "NY": "nyk", "SA": "sas",
+            "WSH": "was", "PHX": "phx"}
+
+# ---------------------------------------------------------------- logging ---
+LOG_DIR.mkdir(parents=True, exist_ok=True)
+log_path = LOG_DIR / f"record-{datetime.now():%Y-%m-%d}.log"
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+    handlers=[logging.FileHandler(log_path, encoding="utf-8"),
+              logging.StreamHandler(sys.stdout)],
+)
+log = logging.getLogger("lakers-recorder")
+
+
+def load_schedule():
+    with open(SCHEDULE_FILE, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def target_game(schedule, day):
+    """The game played on `day` (a date), or None."""
+    for g in schedule:
+        if g["date"] == day.isoformat():
+            return g
+    return None
+
+
+def already_recorded(game_date):
+    if not DONE_FILE.exists():
+        return False
+    return game_date in DONE_FILE.read_text(encoding="utf-8")
+
+
+def mark_recorded(game_date):
+    with open(DONE_FILE, "a", encoding="utf-8") as f:
+        f.write(game_date + "\n")
+
+
+def kill(proc_name):
+    subprocess.run(["taskkill", "/F", "/IM", proc_name],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+# ------------------------------------------------------- playback (browser) --
+def play_replay(game):
+    """Open the Lakers schedule page in Chrome, find yesterday's game, open its
+    replay and press Play. Returns True if a video element looks playing."""
+    from playwright.sync_api import sync_playwright
+
+    opp = game["opp"]
+    names = OPP_NAMES.get(opp, [opp]) + [TRICODES.get(opp, opp.lower())]
+    log.info("Looking for %s game vs %s on the schedule page", game["date"], opp)
+
+    with sync_playwright() as p:
+        # Use the real installed Chrome + your profile, so League Pass stays logged in.
+        try:
+            ctx = p.chromium.launch_persistent_context(
+                user_data_dir=CHROME_PROFILE,
+                channel="chrome",
+                headless=False,
+                viewport={"width": 1920, "height": 1080},
+                args=["--start-maximized",
+                      "--disable-blink-features=AutomationControlled",
+                      "--autoplay-policy=no-user-gesture-required"],
+            )
+        except Exception as e:
+            log.warning("System Chrome launch failed (%s); trying bundled Chromium", e)
+            ctx = p.chromium.launch_persistent_context(
+                user_data_dir=str(SCRIPT_DIR / "chrome-profile"),
+                headless=False,
+                viewport={"width": 1920, "height": 1080},
+                args=["--start-maximized"],
+            )
+        page = ctx.new_page()
+        try:
+            game_href = None
+            for url in (f"https://www.nba.com/games?date={game['date']}", SCHEDULE_URL):
+                page.goto(url, timeout=60000)
+                page.wait_for_timeout(8000)
+                page.screenshot(path=str(LOG_DIR / "01-schedule.png"))
+                dismiss_banners(page)
+                game_href = find_game_link(page, names)
+                if game_href:
+                    break
+
+            # Find the game link: an <a href="/game/..."> whose nearby text
+            # mentions the opponent.
+            if not game_href:
+                log.error("Could not find a game link for vs %s -- see 01-schedule.png", opp)
+                page.screenshot(path=str(LOG_DIR / "02-nolink.png"))
+                return False
+            log.info("Game link: %s", game_href)
+
+            page.goto(game_href, timeout=60000)
+            page.wait_for_timeout(15000)
+            dismiss_banners(page)
+            page.screenshot(path=str(LOG_DIR / "03-gamepage.png"))
+
+            playing = ensure_playing(page)
+            page.screenshot(path=str(LOG_DIR / "04-playing.png"))
+            return playing
+        finally:
+            # Leave Chrome open and playing; OBS captures the screen.
+            # (Do NOT close the browser here.)
+            pass
+
+
+def dismiss_banners(page):
+    """Best-effort: cookie / sign-in banners."""
+    for label in ("Accept", "Accept All", "Got it", "Continue", "Maybe Later"):
+        try:
+            btn = page.get_by_role("button", name=label, exact=False).first
+            if btn.is_visible(timeout=1500):
+                btn.click(timeout=2000)
+                log.info("Dismissed banner: %s", label)
+                page.wait_for_timeout(1500)
+        except Exception:
+            pass
+
+
+def find_game_link(page, names):
+    """Return the href of the game page for the opponent, or None."""
+    links = page.query_selector_all("a[href*='/game/']")
+    log.info("Found %d /game/ links on the page", len(links))
+    for a in links[:80]:
+        try:
+            log.info("  link: %s | %s", a.get_attribute("href"),
+                     (a.inner_text() or "").strip()[:80].replace("\n", " | "))
+        except Exception:
+            pass
+    matches = []
+    for a in links:
+        try:
+            href = a.get_attribute("href") or ""
+            text = (a.inner_text() or "").strip()
+            # Also check the row around the link.
+            row = a.evaluate(
+                "el => { const r = el.closest('tr,li,div[class*=game],article'); "
+                "return r ? r.innerText.slice(0, 300) : ''; }")
+            hay = f"{text} {row} {href}"
+            if any(n.lower() in hay.lower() for n in names):
+                if "/game/" in href:
+                    if href.startswith("/"):
+                        href = "https://www.nba.com" + href
+                    log.info("Matched link text: %r", hay[:120].replace("\n", " | "))
+                    matches.append(href)
+        except Exception:
+            continue
+    for h in matches:
+        if "watchFullGame" in h:
+            return h
+    return matches[0] if matches else None
+
+
+def video_states(page):
+    """[(frame, element, is_playing)] for every <video> on page + iframes."""
+    out = []
+    for frame in page.frames:
+        try:
+            for v in frame.query_selector_all("video"):
+                try:
+                    playing = v.evaluate(
+                        "v => !v.paused && !v.ended && v.readyState > 2")
+                except Exception:
+                    playing = False
+                out.append((frame, v, playing))
+        except Exception:
+            continue
+    return out
+
+
+def ensure_playing(page, attempts=3):
+    """Try to get the replay playing. Returns True if a video looks playing."""
+    for attempt in range(1, attempts + 1):
+        vids = video_states(page)
+        log.info("Attempt %d: %d video element(s), playing=%s",
+                 attempt, len(vids), [v[2] for v in vids])
+        if any(v[2] for v in vids):
+            log.info("Video is playing.")
+            return True
+        if not vids:
+            for label in ("Watch Full Game", "Full Game Replay", "Watch Replay"):
+                try:
+                    el = page.get_by_text(label, exact=False).first
+                    if el.is_visible(timeout=1500):
+                        el.click(timeout=3000)
+                        log.info("Clicked %r", label)
+                        page.wait_for_timeout(12000)
+                        break
+                except Exception:
+                    pass
+        if not vids:
+            for sel in ("button[aria-label*='Play' i]", "[aria-label*='play' i]",
+                        "button:has-text('Watch Full Game')"):
+                try:
+                    el = page.locator(sel).first
+                    if el.is_visible(timeout=1200):
+                        el.click(timeout=3000)
+                        log.info("Clicked play selector %s", sel)
+                        page.wait_for_timeout(12000)
+                        break
+                except Exception:
+                    pass
+        if not vids:
+            try:
+                info = page.evaluate("""() => {
+                  const out = [];
+                  for (const [x,y] of [[960,605],[960,540],[960,650]]) {
+                    const el = document.elementFromPoint(x,y);
+                    if (!el) continue;
+                    out.push(x+','+y+' '+(el.tagName||'')+' '+(el.className&&el.className.baseVal!==undefined?el.className.baseVal:el.className||''));
+                    const t = el.closest ? (el.closest('button,a,[role=button]') || el) : el;
+                    t.dispatchEvent(new MouseEvent('mousedown',{bubbles:true}));
+                    t.dispatchEvent(new MouseEvent('mouseup',{bubbles:true}));
+                    t.dispatchEvent(new MouseEvent('click',{bubbles:true}));
+                  }
+                  return out.join(' ; ');
+                }""")
+                log.info("elementFromPoint: %s", info)
+                page.mouse.click(960, 605)
+                log.info("JS elementFromPoint click at hero centre")
+                page.wait_for_timeout(15000)
+            except Exception as e:
+                log.warning("JS click failed: %s", e)
+        # Click the middle of the biggest video element, else screen centre.
+        try:
+            if vids:
+                box = vids[0][1].bounding_box()
+                if box:
+                    page.mouse.click(box["x"] + box["width"] / 2,
+                                     box["y"] + box["height"] / 2)
+                else:
+                    page.mouse.click(960, 605)
+            else:
+                page.mouse.click(960, 605)
+            page.wait_for_timeout(3000)
+            page.keyboard.press("Space")
+            page.wait_for_timeout(5000)
+        except Exception as e:
+            log.warning("Click attempt %d failed: %s", attempt, e)
+    vids = video_states(page)
+    if any(v[2] for v in vids):
+        return True
+    log.warning("Could not confirm the video is playing -- recording anyway; "
+                "check 04-playing.png in the morning.")
+    return False
+
+
+# ------------------------------------------------------------- recording ----
+def start_obs():
+    kill("obs64.exe")
+    time.sleep(3)
+    log.info("Starting OBS: %s", OBS_PATH)
+    subprocess.Popen([str(OBS_PATH), "--startrecording", "--minimize-to-tray", "-m"],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(10)
+    log.info("OBS launched; recording should be running.")
+
+
+def stop_obs():
+    log.info("Stopping OBS...")
+    subprocess.run(["taskkill", "/IM", "obs64.exe"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(6):
+        time.sleep(10)
+        if subprocess.run(["tasklist", "/FI", "IMAGENAME eq obs64.exe"],
+                          capture_output=True, text=True).stdout.count("obs64.exe") == 0:
+            log.info("OBS closed cleanly.")
+            return
+    subprocess.run(["taskkill", "/F", "/IM", "obs64.exe"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(5)
+
+
+def newest_recording(since):
+    """Newest .mp4 (fallback .mkv) in RECORD_DIR created after `since`."""
+    cands = [p for p in RECORD_DIR.glob("*.mp4")]
+    if not cands:
+        cands = [p for p in RECORD_DIR.glob("*.mkv")]
+    cands = [p for p in cands if p.stat().st_mtime >= since.timestamp() - 60]
+    return max(cands, key=lambda p: p.stat().st_mtime) if cands else None
+
+
+def move_to_drive(src, game):
+    DRIVE_DIR.mkdir(parents=True, exist_ok=True)
+    tag = "vs" if game["home"] else "@"
+    dest = DRIVE_DIR / f"{game['date']}_LAL-{tag}-{game['opp']}{src.suffix}"
+    if dest.exists():
+        dest = DRIVE_DIR / f"{game['date']}_LAL-{tag}-{game['opp']}_2{src.suffix}"
+    size_gb = src.stat().st_size / 1e9
+    log.info("Moving %s (%.2f GB) -> %s", src.name, size_gb, dest)
+    os.replace(src, dest)
+    if size_gb < 0.1:
+        log.warning("File is suspiciously small (%.2f GB) -- check the recording!", size_gb)
+    return dest
+
+
+# ------------------------------------------------------------------ main ----
+def main():
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--test", action="store_true",
+                    help="test run: record only 90 seconds")
+    ap.add_argument("--date", default=None,
+                    help="game date to record, YYYY-MM-DD (default: yesterday)")
+    args = ap.parse_args()
+
+    schedule = load_schedule()
+    if args.date:
+        day = date.fromisoformat(args.date)
+        game = target_game(schedule, day)
+        if not game:
+            log.info("No Lakers game on %s -- nothing to record.", day)
+            return 0
+    else:
+        # Look back up to 3 days for the most recent unrecorded game, so a
+        # night that fails (replay not up yet, playback not confirmed)
+        # retries instead of losing that game forever.
+        game = None
+        for back in (1, 2, 3):
+            day = date.today() - timedelta(days=back)
+            cand = target_game(schedule, day)
+            if cand and not already_recorded(cand["date"]):
+                game = cand
+                break
+        if not game:
+            log.info("No unrecorded Lakers game in the last 3 days -- nothing to record.")
+            return 0
+        day = date.fromisoformat(game["date"])
+    log.info("Target game: %s LAL %s %s (tip-off %s PT)",
+             game["date"], "vs" if game["home"] else "@", game["opp"],
+             game["tipoff_pt"])
+    if already_recorded(game["date"]) and not args.test:
+        log.info("Game %s already recorded -- skipping.", game["date"])
+        return 0
+
+    record_seconds = TEST_RECORD_SECONDS if args.test else FULL_RECORD_SECONDS
+    kill("chrome.exe")
+    time.sleep(3)
+
+    start_ts = time.time()
+    try:
+        playing = play_replay(game)
+        log.info("Playback check: playing=%s", playing)
+    except Exception as e:
+        log.exception("Browser step failed: %s", e)
+        try:
+            log.info("Screenshots in %s show what the page looked like.", LOG_DIR)
+        except Exception:
+            pass
+        return 2
+
+    if not playing:
+        # Do NOT record 3 hours of a dead/paused page and do NOT mark the
+        # game recorded. Bail out; the 3-day lookback above retries it on
+        # a later night, when the replay may actually be up (national
+        # games, e.g. ESPN/ABC, only reach League Pass at 6am ET the
+        # next day — after a 2am PT run).
+        log.error("Playback not confirmed for %s -- not recording, not "
+                  "marking as done. Will retry on a later night.", game["date"])
+        return 2
+
+    start_obs()
+    log.info("Recording for %d seconds...", record_seconds)
+    time.sleep(record_seconds)
+    stop_obs()
+
+    # Give OBS a moment to finish the remux to MP4.
+    for _ in range(12):
+        f = newest_recording(datetime.fromtimestamp(start_ts))
+        if f and f.suffix == ".mp4":
+            break
+        time.sleep(10)
+    rec = newest_recording(datetime.fromtimestamp(start_ts))
+    if not rec:
+        log.error("No recording found in %s -- check OBS output settings.", RECORD_DIR)
+        return 3
+    dest = move_to_drive(rec, game)
+    if not args.test:
+        mark_recorded(game["date"])
+    log.info("Done. File: %s", dest)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
