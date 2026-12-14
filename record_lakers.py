@@ -130,27 +130,33 @@ def close_chrome_gracefully():
     time.sleep(3)
 
 
+CHROME_EXE = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+
 def launch_context(p):
-    """Persistent Chrome context on the dedicated profile."""
-    try:
-        return p.chromium.launch_persistent_context(
-            user_data_dir=CHROME_PROFILE,
-            channel="chrome",
-            headless=False,
-            viewport={"width": 1920, "height": 1080},
-            args=["--start-maximized",
-                  "--disable-blink-features=AutomationControlled",
-                  "--autoplay-policy=no-user-gesture-required"],
-        )
-    except Exception as e:
-        log.warning("System Chrome launch failed (%s); trying bundled Chromium", e)
-        return p.chromium.launch_persistent_context(
-            user_data_dir=CHROME_PROFILE,
-            headless=False,
-            viewport={"width": 1920, "height": 1080},
-            args=["--start-maximized",
-                  "--autoplay-policy=no-user-gesture-required"],
-        )
+    """Real Chrome via CDP on the dedicated profile.
+
+    Playwright-launched Chrome carries automation flags (--no-sandbox
+    banner) and NBA's sign-in silently does nothing in it (2026-12-14).
+    Spawning chrome.exe ourselves and attaching over CDP looks like a
+    normal browser, so sign-in and playback both work in one profile.
+    """
+    import urllib.request
+    close_chrome_gracefully()
+    subprocess.Popen([CHROME_EXE, "--remote-debugging-port=9222",
+                      f"--user-data-dir={CHROME_PROFILE}",
+                      "--start-maximized", "--no-first-run",
+                      "--autoplay-policy=no-user-gesture-required",
+                      "about:blank"])
+    for _ in range(30):
+        try:
+            urllib.request.urlopen("http://127.0.0.1:9222/json/version", timeout=2)
+            break
+        except Exception:
+            time.sleep(1)
+    browser = p.chromium.connect_over_cdp("http://127.0.0.1:9222")
+    ctx = browser.contexts[0] if browser.contexts else browser.new_context()
+    log.info("Attached to Chrome over CDP (dedicated profile).")
+    return ctx
 
 
 def save_state(ctx):
