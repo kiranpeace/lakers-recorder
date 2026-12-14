@@ -507,7 +507,7 @@ def start_obs():
     ensure_obs_audio_config()
     time.sleep(3)
     log.info("Starting OBS: %s", OBS_PATH)
-    subprocess.Popen([str(OBS_PATH), "--startrecording", "--minimize-to-tray", "-m"],
+    subprocess.Popen([str(OBS_PATH), "--startrecording", "--minimize-to-tray", "-m", "--profile", "Lakers", "--collection", "Lakers", "--disable-updater"],
                      cwd=str(OBS_PATH.parent),
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(10)
