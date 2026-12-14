@@ -18,6 +18,7 @@ Config lives in the CONFIG section below -- edit the paths to match your VM.
 import json
 import logging
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -311,8 +312,63 @@ def ensure_playing(page, attempts=3):
 
 
 # ------------------------------------------------------------- recording ----
+def ensure_obs_audio_config():
+    """Pin OBS global audio before launch.
+
+    Desktop Audio must follow the Windows default output (CABLE Input on
+    the VM). Mic/Aux must be disabled: the default input is CABLE Output,
+    which carries the same game audio, so leaving Aux on would record the
+    commentary twice. The setup profile ships with no [Audio] section, so
+    write these keys explicitly every run (OBS may rewrite basic.ini).
+    """
+    ini = Path(os.path.expandvars(
+        r"%APPDATA%\obs-studio\basic\profiles\Lakers\basic.ini"))
+    try:
+        lines = ini.read_text(encoding="utf-8", errors="replace").splitlines() \
+            if ini.exists() else []
+    except OSError as e:
+        log.warning("Could not read OBS profile %s: %s", ini, e)
+        return
+    wanted = {"DesktopDevice1": "default", "DesktopDevice2": "disabled",
+              "AuxDevice1": "disabled", "AuxDevice2": "disabled",
+              "AuxDevice3": "disabled", "AuxDevice4": "disabled"}
+    out, section, seen = [], None, set()
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            if section == "Audio":
+                for k, v in wanted.items():
+                    if k not in seen:
+                        out.append(f"{k}={v}")
+            section = stripped[1:-1]
+            out.append(line)
+            continue
+        if section == "Audio" and "=" in line:
+            key = line.split("=", 1)[0].strip()
+            if key in wanted:
+                out.append(f"{key}={wanted[key]}")
+                seen.add(key)
+                continue
+        out.append(line)
+    if section == "Audio":
+        for k, v in wanted.items():
+            if k not in seen:
+                out.append(f"{k}={v}")
+    elif "Audio" not in [l.strip().strip("[]") for l in lines
+                         if l.strip().startswith("[")]:
+        out.append("[Audio]")
+        out.extend(f"{k}={v}" for k, v in wanted.items())
+    try:
+        ini.parent.mkdir(parents=True, exist_ok=True)
+        ini.write_text("\n".join(out) + "\n", encoding="utf-8")
+        log.info("OBS audio pinned: Desktop=default (CABLE Input), Aux=disabled.")
+    except OSError as e:
+        log.warning("Could not write OBS profile %s: %s", ini, e)
+
+
 def start_obs():
     kill("obs64.exe")
+    ensure_obs_audio_config()
     time.sleep(3)
     log.info("Starting OBS: %s", OBS_PATH)
     subprocess.Popen([str(OBS_PATH), "--startrecording", "--minimize-to-tray", "-m"],
@@ -354,7 +410,9 @@ def move_to_drive(src, game):
         dest = DRIVE_DIR / f"{game['date']}_LAL-{tag}-{game['opp']}_2{src.suffix}"
     size_gb = src.stat().st_size / 1e9
     log.info("Moving %s (%.2f GB) -> %s", src.name, size_gb, dest)
-    os.replace(src, dest)
+    # shutil.move, not os.replace: C:\Recordings -> G:\ (Drive) crosses
+    # filesystems, and os.replace raises WinError 17 across drives.
+    shutil.move(str(src), str(dest))
     if size_gb < 0.1:
         log.warning("File is suspiciously small (%.2f GB) -- check the recording!", size_gb)
     return dest
@@ -430,12 +488,18 @@ def main():
     time.sleep(record_seconds)
     stop_obs()
 
-    # Give OBS a moment to finish the remux to MP4.
+    # OBS profile records MKV (crash-safe); accept MKV or MP4 as soon as
+    # the file appears and stops growing, instead of waiting out a remux
+    # that is not configured.
+    last_size = -1
     for _ in range(12):
         f = newest_recording(datetime.fromtimestamp(start_ts))
-        if f and f.suffix == ".mp4":
-            break
-        time.sleep(10)
+        if f:
+            size = f.stat().st_size
+            if size == last_size and size > 0:
+                break
+            last_size = size
+        time.sleep(5)
     rec = newest_recording(datetime.fromtimestamp(start_ts))
     if not rec:
         log.error("No recording found in %s -- check OBS output settings.", RECORD_DIR)
