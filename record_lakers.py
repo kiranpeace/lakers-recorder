@@ -430,7 +430,11 @@ def ensure_playing(page, attempts=3):
             else:
                 page.mouse.click(960, 605)
             page.wait_for_timeout(3000)
-            page.keyboard.press("Space")
+            # Only press Space if the click did NOT already start
+            # playback -- click-then-Space unconditionally double-toggles
+            # (play, then pause) and every retry repeats it.
+            if not any(v[2] for v in video_states(page)):
+                page.keyboard.press("Space")
             page.wait_for_timeout(5000)
         except Exception as e:
             log.warning("Click attempt %d failed: %s", attempt, e)
@@ -526,9 +530,10 @@ def stop_obs():
 
 def newest_recording(since):
     """Newest .mp4 (fallback .mkv) in RECORD_DIR created after `since`."""
-    cands = [p for p in RECORD_DIR.glob("*.mp4")]
-    if not cands:
-        cands = [p for p in RECORD_DIR.glob("*.mkv")]
+    # Consider both extensions together, then filter by time: falling
+    # back to .mkv only when NO .mp4 exists at all would miss tonight's
+    # MKV if any old MP4 stub were sitting in the folder.
+    cands = [p for ext in ("*.mp4", "*.mkv") for p in RECORD_DIR.glob(ext)]
     cands = [p for p in cands if p.stat().st_mtime >= since.timestamp() - 60]
     return max(cands, key=lambda p: p.stat().st_mtime) if cands else None
 
