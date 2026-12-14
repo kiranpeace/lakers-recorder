@@ -316,6 +316,7 @@ def start_obs():
     time.sleep(3)
     log.info("Starting OBS: %s", OBS_PATH)
     subprocess.Popen([str(OBS_PATH), "--startrecording", "--minimize-to-tray", "-m"],
+                     cwd=str(OBS_PATH.parent),
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(10)
     log.info("OBS launched; recording should be running.")
