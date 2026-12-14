@@ -522,6 +522,16 @@ def ensure_obs_scene():
         scenes = Path(os.path.expandvars(
             r"%APPDATA%\obs-studio\basic\scenes"))
         scenes.mkdir(parents=True, exist_ok=True)
+        existing = scenes / "Lakers.json"
+        if existing.exists():
+            try:
+                data = json.loads(existing.read_text(encoding="utf-8"))
+                if any(src.get("settings", {}).get("monitor_id")
+                       for src in data.get("sources", [])):
+                    log.info("OBS scene already has a display selected; keeping it.")
+                    return
+            except Exception:
+                pass
         (scenes / "Lakers.json").write_text('{"current_scene":"Scene","current_program_scene":"Scene","name":"Lakers","sources":[{"name":"Display Capture","id":"monitor_capture","versioned_id":"monitor_capture","settings":{"monitor":0,"capture_cursor":false,"method":1},"mixers":255,"sync":0,"flags":0,"volume":1.0,"balance":0.5,"enabled":true,"muted":false,"push-to-mute":false,"push-to-mute-delay":0,"push-to-talk":false,"push-to-talk-delay":0,"hotkeys":{},"deinterlace_mode":0,"deinterlace_field_order":0,"monitoring_type":0,"private_settings":{}},{"name":"Scene","id":"scene","versioned_id":"scene","settings":{"items":[{"name":"Display Capture","source_uuid":"","visible":true,"locked":false,"rot":0.0,"pos":{"x":0.0,"y":0.0},"scale":{"x":1.0,"y":1.0},"align":5,"bounds_type":0,"bounds_align":0,"bounds":{"x":0.0,"y":0.0},"crop_left":0,"crop_top":0,"crop_right":0,"crop_bottom":0,"id":1,"group_item_backup":false,"scale_filter":"disable","blend_method":"default","blend_type":"normal","show_transition":{"duration":300},"hide_transition":{"duration":300},"private_settings":{}}],"id_counter":1,"custom_size":false},"mixers":0,"sync":0,"flags":0,"volume":1.0,"balance":0.5,"enabled":true,"muted":false,"push-to-mute":false,"push-to-mute-delay":0,"push-to-talk":false,"push-to-talk-delay":0,"hotkeys":{},"deinterlace_mode":0,"deinterlace_field_order":0,"monitoring_type":0,"private_settings":{}}],"groups":[],"transitions":[{"name":"Fade","id":"fade_transition","versioned_id":"fade_transition","settings":{},"mixers":0,"sync":0,"flags":0,"volume":1.0,"balance":0.5,"enabled":true,"muted":false,"push-to-mute":false,"push-to-mute-delay":0,"push-to-talk":false,"push-to-talk-delay":0,"hotkeys":{},"deinterlace_mode":0,"deinterlace_field_order":0,"monitoring_type":0,"private_settings":{}}],"quick_transitions":[{"name":"Cut","duration":300,"hotkeys":[],"id":1,"fade_to_black":false},{"name":"Fade","duration":300,"hotkeys":[],"id":2,"fade_to_black":false}],"saved_projectors":[],"preview_locked":false,"scaling_enabled":false,"scaling_level":0,"scaling_off_x":0.0,"scaling_off_y":0.0,"virtual-camera":{"type2":0},"modules":{"scripts-tool":[],"output-timer":{"streamTimerHours":0,"streamTimerMinutes":0,"streamTimerSeconds":30,"recordTimerHours":3,"recordTimerMinutes":0,"recordTimerSeconds":0,"autoStartStreamTimer":false,"autoStartRecordTimer":true,"pauseRecordTimer":false}}}', encoding="utf-8")
         log.info("OBS scene collection written (Display Capture).")
     except Exception as e:
