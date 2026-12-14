@@ -173,6 +173,17 @@ def restore_state(ctx):
             return False
         ctx.add_cookies(cookies)
         log.info("Restored %d cookies from backup.", len(cookies))
+        # NBA auth may live in localStorage, not just cookies.
+        for origin in state.get("origins") or []:
+            items = origin.get("localStorage") or []
+            if items:
+                pg = ctx.new_page()
+                pg.goto(origin["origin"], timeout=30000)
+                pg.evaluate("""items => { for (const i of items)
+                    localStorage.setItem(i.name, i.value); }""", items)
+                pg.close()
+                log.info("Restored %d localStorage items for %s",
+                         len(items), origin["origin"])
         return True
     except Exception as e:
         log.warning("Could not restore cookie backup: %s", e)
@@ -194,6 +205,17 @@ def signin_mode():
         print("\nSign in as product@lakerslabs.com (email + password) in the")
         print("Chrome window. Confirm League Pass Monthly shows Active.")
         input("Then press Enter here to save the session and close Chrome... ")
+        try:
+            page.goto("https://www.nba.com/account", timeout=60000)
+            page.wait_for_timeout(5000)
+            body = page.inner_text("body")
+            if "League Pass" in body and "Active" in body:
+                print("Verified: League Pass Active in this profile.")
+            else:
+                print("WARNING: League Pass Active NOT seen on account page; "
+                      "session may not be signed in.")
+        except Exception as e:
+            print(f"WARNING: could not verify sign-in: {e}")
         save_state(ctx)
         ctx.close()  # graceful: flushes cookies to the profile
     print("Session saved. Now run the test:")
