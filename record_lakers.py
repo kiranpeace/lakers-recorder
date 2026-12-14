@@ -223,7 +223,8 @@ def signin_mode():
         except Exception as e:
             print(f"WARNING: could not verify sign-in: {e}")
         save_state(ctx)
-        ctx.close()  # graceful: flushes cookies to the profile
+        ctx.close()
+        close_chrome_gracefully()  # CDP close alone leaves Chrome running
     print("Session saved. Now run the test:")
     print("  cd C:\\LakersRecorder; .\\record_lakers.bat --test --date 2026-12-10")
     return 0
