@@ -208,7 +208,7 @@ def play_replay(game):
     from playwright.sync_api import sync_playwright
 
     opp = game["opp"]
-    names = OPP_NAMES.get(opp, [opp]) + [TRICODES.get(opp, opp.lower())]
+    names = [n for n in OPP_NAMES.get(opp, [opp]) if len(n) > 3]
     log.info("Looking for %s game vs %s on the schedule page", game["date"], opp)
 
     with sync_playwright() as p:
@@ -222,7 +222,7 @@ def play_replay(game):
                 page.wait_for_timeout(8000)
                 page.screenshot(path=str(LOG_DIR / "01-schedule.png"))
                 dismiss_banners(page)
-                game_href = find_game_link(page, names)
+                game_href = find_game_link(page, opp, names)
                 if game_href:
                     break
 
@@ -274,32 +274,44 @@ def dismiss_banners(page):
             pass
 
 
-def find_game_link(page, names):
-    """Return the href of the game page for the opponent, or None."""
+def find_game_link(page, opp, names):
+    """Return the href of the game page for the opponent, or None.
+    Deterministic first: URL slug <tri>-vs-lal / lal-vs-<tri>. Fallback:
+    full opponent names with word boundaries (never short codes like NO/MIN
+    as substrings -- they match inside unrelated words)."""
+    import re
+    tri = TRICODES.get(opp, opp.lower())
     links = page.query_selector_all("a[href*='/game/']")
     log.info("Found %d /game/ links on the page", len(links))
-    for a in links[:80]:
-        try:
-            log.info("  link: %s | %s", a.get_attribute("href"),
-                     (a.inner_text() or "").strip()[:80].replace("\n", " | "))
-        except Exception:
-            pass
-    matches = []
+    hrefs = []
     for a in links:
         try:
             href = a.get_attribute("href") or ""
+            if href.startswith("/"):
+                href = "https://www.nba.com" + href
+            hrefs.append((a, href))
+        except Exception:
+            continue
+    slug = [h for _, h in hrefs
+            if f"/game/{tri}-vs-lal-" in h or f"/game/lal-vs-{tri}-" in h]
+    for h in slug:
+        if "watchFullGame" in h:
+            log.info("Slug match: %s", h)
+            return h
+    if slug:
+        log.info("Slug match: %s", slug[0])
+        return slug[0]
+    matches = []
+    for a, href in hrefs:
+        try:
             text = (a.inner_text() or "").strip()
-            # Also check the row around the link.
             row = a.evaluate(
                 "el => { const r = el.closest('tr,li,div[class*=game],article'); "
                 "return r ? r.innerText.slice(0, 300) : ''; }")
-            hay = f"{text} {row} {href}"
-            if any(n.lower() in hay.lower() for n in names):
-                if "/game/" in href:
-                    if href.startswith("/"):
-                        href = "https://www.nba.com" + href
-                    log.info("Matched link text: %r", hay[:120].replace("\n", " | "))
-                    matches.append(href)
+            hay = f"{text} {row}"
+            if any(re.search(r"\b" + re.escape(n) + r"\b", hay, re.I) for n in names):
+                log.info("Name match: %r", hay[:120].replace("\n", " | "))
+                matches.append(href)
         except Exception:
             continue
     for h in matches:
