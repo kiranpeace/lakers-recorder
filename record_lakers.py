@@ -34,6 +34,7 @@ OBS_PATH = Path(r"C:\Program Files\obs-studio\bin\64bit\obs64.exe")
 CHROME_PROFILE = str(SCRIPT_DIR / "chrome-profile")  # dedicated profile: Chrome refuses DevTools on the default profile
 
 LOG_DIR = SCRIPT_DIR / "logs"
+STATE_FILE = SCRIPT_DIR / "nba-storage-state.json"  # cookie backup, see below
 DONE_FILE = SCRIPT_DIR / "recorded.txt"
 SCHEDULE_FILE = SCRIPT_DIR / "schedule-2026-27-rest.json"
 
@@ -106,6 +107,100 @@ def kill(proc_name):
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def close_chrome_gracefully():
+    """Close Chrome WITHOUT /F first, so it flushes cookies to the profile.
+
+    Force-killing Chrome (taskkill /F) can lose session cookies that were
+    only in memory -- on 2026-12-14 the NBA sign-in survived a manual
+    login, played fine, then was gone on the next run after Chrome had
+    been force-killed between runs. Ask nicely, wait, force only as a
+    last resort.
+    """
+    subprocess.run(["taskkill", "/IM", "chrome.exe"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(15):
+        out = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq chrome.exe"],
+            capture_output=True, text=True).stdout
+        if "chrome.exe" not in out:
+            return
+        time.sleep(1)
+    log.warning("Chrome did not close gracefully in 15s; force-killing.")
+    kill("chrome.exe")
+    time.sleep(3)
+
+
+def launch_context(p):
+    """Persistent Chrome context on the dedicated profile."""
+    try:
+        return p.chromium.launch_persistent_context(
+            user_data_dir=CHROME_PROFILE,
+            channel="chrome",
+            headless=False,
+            viewport={"width": 1920, "height": 1080},
+            args=["--start-maximized",
+                  "--disable-blink-features=AutomationControlled",
+                  "--autoplay-policy=no-user-gesture-required"],
+        )
+    except Exception as e:
+        log.warning("System Chrome launch failed (%s); trying bundled Chromium", e)
+        return p.chromium.launch_persistent_context(
+            user_data_dir=CHROME_PROFILE,
+            headless=False,
+            viewport={"width": 1920, "height": 1080},
+            args=["--start-maximized",
+                  "--autoplay-policy=no-user-gesture-required"],
+        )
+
+
+def save_state(ctx):
+    """Back up cookies so a lost profile session can be restored."""
+    try:
+        ctx.storage_state(path=str(STATE_FILE))
+        log.info("Saved cookie backup to %s", STATE_FILE.name)
+    except Exception as e:
+        log.warning("Could not save cookie backup: %s", e)
+
+
+def restore_state(ctx):
+    """Re-inject backed-up cookies. Returns True if a backup existed."""
+    if not STATE_FILE.exists():
+        return False
+    try:
+        state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        cookies = state.get("cookies") or []
+        if not cookies:
+            return False
+        ctx.add_cookies(cookies)
+        log.info("Restored %d cookies from backup.", len(cookies))
+        return True
+    except Exception as e:
+        log.warning("Could not restore cookie backup: %s", e)
+        return False
+
+
+def signin_mode():
+    """One-command sign-in: opens the dedicated profile on the NBA account
+    page, waits for the user to sign in and press Enter, then closes
+    Chrome gracefully (flushing cookies) and backs them up. Replaces the
+    manual taskkill + long chrome.exe launch line."""
+    from playwright.sync_api import sync_playwright
+
+    close_chrome_gracefully()
+    with sync_playwright() as p:
+        ctx = launch_context(p)
+        page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        page.goto("https://www.nba.com/account", timeout=60000)
+        print("\nSign in as product@lakerslabs.com (email + password) in the")
+        print("Chrome window. Confirm League Pass Monthly shows Active.")
+        input("Then press Enter here to save the session and close Chrome... ")
+        save_state(ctx)
+        ctx.close()  # graceful: flushes cookies to the profile
+    print("Session saved. Now run the test:")
+    print("  cd C:\\LakersRecorder; .\\record_lakers.bat --test --date 2026-12-10")
+    return 0
+
+
 # ------------------------------------------------------- playback (browser) --
 def play_replay(game):
     """Open the Lakers schedule page in Chrome, find yesterday's game, open its
@@ -118,24 +213,7 @@ def play_replay(game):
 
     with sync_playwright() as p:
         # Use the real installed Chrome + your profile, so League Pass stays logged in.
-        try:
-            ctx = p.chromium.launch_persistent_context(
-                user_data_dir=CHROME_PROFILE,
-                channel="chrome",
-                headless=False,
-                viewport={"width": 1920, "height": 1080},
-                args=["--start-maximized",
-                      "--disable-blink-features=AutomationControlled",
-                      "--autoplay-policy=no-user-gesture-required"],
-            )
-        except Exception as e:
-            log.warning("System Chrome launch failed (%s); trying bundled Chromium", e)
-            ctx = p.chromium.launch_persistent_context(
-                user_data_dir=str(SCRIPT_DIR / "chrome-profile"),
-                headless=False,
-                viewport={"width": 1920, "height": 1080},
-                args=["--start-maximized"],
-            )
+        ctx = launch_context(p)
         page = ctx.new_page()
         try:
             game_href = None
@@ -162,6 +240,19 @@ def play_replay(game):
             page.screenshot(path=str(LOG_DIR / "03-gamepage.png"))
 
             playing = ensure_playing(page)
+            if not playing and restore_state(ctx):
+                # Profile session was lost (e.g. Chrome force-killed
+                # between runs); backed-up cookies may revive it.
+                log.info("Retrying playback with restored cookies...")
+                page.goto(game_href, timeout=60000)
+                page.wait_for_timeout(15000)
+                dismiss_banners(page)
+                playing = ensure_playing(page)
+            if playing:
+                save_state(ctx)
+            else:
+                log.error("Still not playing. If 04-playing.png shows a "
+                          "sign-in form, run: record_lakers.bat --signin")
             page.screenshot(path=str(LOG_DIR / "04-playing.png"))
             return playing
         finally:
@@ -426,7 +517,13 @@ def main():
                     help="test run: record only 90 seconds")
     ap.add_argument("--date", default=None,
                     help="game date to record, YYYY-MM-DD (default: yesterday)")
+    ap.add_argument("--signin", action="store_true",
+                    help="open the dedicated Chrome profile to sign in to "
+                         "NBA, save the session, and exit")
     args = ap.parse_args()
+
+    if args.signin:
+        return signin_mode()
 
     schedule = load_schedule()
     if args.date:
@@ -458,8 +555,7 @@ def main():
         return 0
 
     record_seconds = TEST_RECORD_SECONDS if args.test else FULL_RECORD_SECONDS
-    kill("chrome.exe")
-    time.sleep(3)
+    close_chrome_gracefully()
 
     start_ts = time.time()
     try:
@@ -487,6 +583,9 @@ def main():
     log.info("Recording for %d seconds...", record_seconds)
     time.sleep(record_seconds)
     stop_obs()
+    # Close Chrome gracefully so any rotated NBA session cookies are
+    # flushed to the profile for tomorrow night's unattended run.
+    close_chrome_gracefully()
 
     # OBS profile records MKV (crash-safe); accept MKV or MP4 as soon as
     # the file appears and stops growing, instead of waiting out a remux
