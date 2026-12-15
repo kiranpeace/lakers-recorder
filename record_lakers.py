@@ -145,7 +145,7 @@ def launch_context(p):
     subprocess.Popen([CHROME_EXE, "--remote-debugging-port=9222",
                       f"--user-data-dir={CHROME_PROFILE}",
                       "--start-maximized", "--no-first-run",
-                      "--autoplay-policy=no-user-gesture-required", "--disable-gpu", "--disable-accelerated-video-decode",
+                      "--autoplay-policy=no-user-gesture-required",
                       "about:blank"])
     for _ in range(30):
         try:
