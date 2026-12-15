@@ -462,10 +462,12 @@ def ensure_playing(page, attempts=3):
 def ensure_obs_audio_config():
     """Pin OBS global audio before launch.
 
-    Game audio plays to CABLE Input; OBS cannot loopback-capture that
-    endpoint, so capture it as Mic/Aux from the default input (CABLE
-    Output). Desktop Audio disabled to avoid double/empty track
-    (2026-12-14: recording had video, no audio).
+    Game audio plays to CABLE Input. Capture it two ways at once:
+    Mic/Aux from CABLE Output, and Desktop Audio loopback of the
+    default playback device (CABLE Input). ensure_obs_scene() splits
+    unity gain across all duplicate audio sources so they sum to
+    normal level instead of clipping (2026-12-14: video, no audio,
+    through several single-path attempts).
     """
     ini = Path(os.path.expandvars(
         r"%APPDATA%\obs-studio\basic\profiles\Lakers\basic.ini"))
@@ -558,14 +560,25 @@ def ensure_obs_scene():
                     # +6 dB and clip. Halve each when both are present
                     # -- together they make normal level, and if one
                     # ever goes silent the other is still audible.
+                    # Desktop Audio (wasapi_output_capture, loopback of
+                    # CABLE Input) must be included too: its id contains
+                    # no "audio" and its name was not in the tuple, so
+                    # the loopback path added 2026-12-14 evening kept
+                    # mixers=0 and would record silence like the others.
                     audio_srcs = [src for src in data.get("sources", [])
                                   if "audio" in str(src.get("id", ""))
+                                  or str(src.get("id", "")).startswith(
+                                      "wasapi_")
                                   or src.get("name") in
-                                  ("Mic/Aux", "Audio Input Capture")]
+                                  ("Mic/Aux", "Audio Input Capture",
+                                   "Desktop Audio")]
                     for src in audio_srcs:
                         src["mixers"] = 255
                         src["muted"] = False
-                        src["volume"] = 0.5 if len(audio_srcs) > 1 else 1.0
+                        # All of these carry the same game signal;
+                        # split unity gain across however many exist
+                        # so duplicates sum to normal level, not clip.
+                        src["volume"] = 1.0 / max(1, len(audio_srcs))
                     if removed:
                         data["sources"] = [s for s in data.get("sources", [])
                                            if s.get("name") not in removed]
