@@ -552,11 +552,20 @@ def ensure_obs_scene():
                                or src.get("versioned_id") == "window_capture"}
                     # Audio sources with mixers=0 record silence despite
                     # green meters (2026-12-14). Force all tracks on.
-                    for src in data.get("sources", []):
-                        if "audio" in str(src.get("id","")) or src.get("name") in ("Mic/Aux","Audio Input Capture"):
-                            src["mixers"] = 255
-                            src["muted"] = False
-                            src["volume"] = 1.0
+                    # Mic/Aux (global, CABLE Output) and the scene's
+                    # Audio Input Capture (also CABLE Output) are the
+                    # same signal twice: at volume 1.0 each they sum
+                    # +6 dB and clip. Halve each when both are present
+                    # -- together they make normal level, and if one
+                    # ever goes silent the other is still audible.
+                    audio_srcs = [src for src in data.get("sources", [])
+                                  if "audio" in str(src.get("id", ""))
+                                  or src.get("name") in
+                                  ("Mic/Aux", "Audio Input Capture")]
+                    for src in audio_srcs:
+                        src["mixers"] = 255
+                        src["muted"] = False
+                        src["volume"] = 0.5 if len(audio_srcs) > 1 else 1.0
                     if removed:
                         data["sources"] = [s for s in data.get("sources", [])
                                            if s.get("name") not in removed]
@@ -619,8 +628,13 @@ def move_to_drive(src, game):
     DRIVE_DIR.mkdir(parents=True, exist_ok=True)
     tag = "vs" if game["home"] else "@"
     dest = DRIVE_DIR / f"{game['date']}_LAL-{tag}-{game['opp']}{src.suffix}"
-    if dest.exists():
-        dest = DRIVE_DIR / f"{game['date']}_LAL-{tag}-{game['opp']}_2{src.suffix}"
+    # Never overwrite an earlier file: repeated tests all landed on
+    # _2 and clobbered each other (2026-12-14), so a stale Drive copy
+    # could be checked by mistake. Walk _2, _3, ... to a free name.
+    n = 2
+    while dest.exists():
+        dest = DRIVE_DIR / f"{game['date']}_LAL-{tag}-{game['opp']}_{n}{src.suffix}"
+        n += 1
     size_gb = src.stat().st_size / 1e9
     log.info("Moving %s (%.2f GB) -> %s", src.name, size_gb, dest)
     # shutil.move, not os.replace: C:\Recordings -> G:\ (Drive) crosses
