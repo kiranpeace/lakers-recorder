@@ -549,9 +549,8 @@ def ensure_obs_scene():
                     # Window Capture test source: left visible it overlays
                     # a stale/black window on the game (2026-12-14, the
                     # eye/trash controls were too small to use over RDP).
-                    removed = {src.get("name") for src in data.get("sources", [])
-                               if src.get("id") == "window_capture"
-                               or src.get("versioned_id") == "window_capture"}
+                    removed = set()  # keep Window Capture: display goes
+                    # black disconnected, window capture may survive
                     # Audio sources with mixers=0 record silence despite
                     # green meters (2026-12-14). Force all tracks on.
                     # Mic/Aux (global, CABLE Output) and the scene's
@@ -603,28 +602,6 @@ def start_obs():
     kill("obs64.exe")
     ensure_obs_audio_config()
     ensure_obs_scene()
-    # Disconnected RDP session renders black (2026-12-14 _6 test).
-    # Transfer session to console so display stays live unattended.
-    try:
-        sess = os.environ.get("SESSIONNAME", "")
-        if not sess:
-            q = subprocess.run(["query", "user"], capture_output=True,
-                               text=True, timeout=30)
-            for line in q.stdout.splitlines():
-                parts = line.replace(">", " ").split()
-                # USERNAME SESSIONNAME ID STATE ...
-                if len(parts) >= 4 and parts[0].lower() == "administrator":
-                    sess = parts[2] if parts[2].isdigit() else parts[1]
-                    break
-            log.info("query user session: %r", sess)
-        if sess:
-            r = subprocess.run(["tscon", sess, "/dest:console"],
-                               capture_output=True, text=True, timeout=30)
-            log.info("tscon %s -> console: rc=%s %s", sess, r.returncode,
-                     (r.stderr or r.stdout or "").strip()[:200])
-            time.sleep(5)
-    except Exception as e:
-        log.warning("tscon failed: %s", e)
     time.sleep(3)
     log.info("Starting OBS: %s", OBS_PATH)
     subprocess.Popen([str(OBS_PATH), "--startrecording", "--minimize-to-tray", "-m", "--profile", "Lakers", "--collection", "Lakers", "--disable-updater", "--disable-shutdown-check"],
