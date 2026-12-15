@@ -286,8 +286,11 @@ def play_replay(game):
             if playing:
                 try:
                     page.bring_to_front()
-                    page.evaluate("""() => { const v=document.querySelector('video');
-                        if (v) { v.muted=false; v.volume=1.0; }""")
+                    state = page.evaluate("""() => { const v=document.querySelector('video');
+                        if (!v) return 'no video';
+                        v.muted=false; v.volume=1.0;
+                        return 'muted='+v.muted+' volume='+v.volume; }""")
+                    log.info("Video audio state: %s", state)
                     page.evaluate("""() => { const v=document.querySelector('video');
                         if (v && v.requestFullscreen) v.requestFullscreen(); }""")
                     page.wait_for_timeout(2000)
@@ -529,7 +532,29 @@ def ensure_obs_scene():
                 data = json.loads(existing.read_text(encoding="utf-8"))
                 if any(src.get("settings", {}).get("monitor_id")
                        for src in data.get("sources", [])):
-                    log.info("OBS scene already has a display selected; keeping it.")
+                    # Keep the manually selected display and the manual
+                    # Audio Input Capture (CABLE Output), but strip any
+                    # Window Capture test source: left visible it overlays
+                    # a stale/black window on the game (2026-12-14, the
+                    # eye/trash controls were too small to use over RDP).
+                    removed = {src.get("name") for src in data.get("sources", [])
+                               if src.get("id") == "window_capture"
+                               or src.get("versioned_id") == "window_capture"}
+                    if removed:
+                        data["sources"] = [s for s in data.get("sources", [])
+                                           if s.get("name") not in removed]
+                        for src in data["sources"]:
+                            items = src.get("settings", {}).get("items")
+                            if isinstance(items, list):
+                                src["settings"]["items"] = [
+                                    i for i in items
+                                    if i.get("name") not in removed]
+                        existing.write_text(json.dumps(data), encoding="utf-8")
+                        log.info("OBS scene kept; removed Window Capture "
+                                 "overlay source(s): %s", sorted(removed))
+                    else:
+                        log.info("OBS scene already has a display selected; "
+                                 "keeping it.")
                     return
             except Exception:
                 pass
