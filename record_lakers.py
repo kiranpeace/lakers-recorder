@@ -658,8 +658,11 @@ def move_to_drive(src, game):
 
 
 # ------------------------------------------------------------------ main ----
+VERSION = "2026-12-15a"
+
 def main():
     import argparse
+    log.info("record_lakers.py version %s", VERSION)
     ap = argparse.ArgumentParser()
     ap.add_argument("--test", action="store_true",
                     help="test run: record only 90 seconds")
