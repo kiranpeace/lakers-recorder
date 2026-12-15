@@ -475,7 +475,7 @@ def ensure_obs_audio_config():
     except OSError as e:
         log.warning("Could not read OBS profile %s: %s", ini, e)
         return
-    wanted = {"DesktopDevice1": "disabled", "DesktopDevice2": "disabled",
+    wanted = {"DesktopDevice1": "default", "DesktopDevice2": "disabled",
               "AuxDevice1": "default", "AuxDevice2": "disabled",
               "AuxDevice3": "disabled", "AuxDevice4": "disabled"}
     # Preserve an explicitly selected Mic/Aux device (Sai set CABLE
@@ -518,7 +518,7 @@ def ensure_obs_audio_config():
     try:
         ini.parent.mkdir(parents=True, exist_ok=True)
         ini.write_text("\n".join(out) + "\n", encoding="utf-8")
-        log.info("OBS audio pinned: Aux=%s, Desktop=disabled.",
+        log.info("OBS audio pinned: Aux=%s, Desktop=default.",
                  wanted["AuxDevice1"])
     except OSError as e:
         log.warning("Could not write OBS profile %s: %s", ini, e)
