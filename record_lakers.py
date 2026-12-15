@@ -603,6 +603,18 @@ def start_obs():
     kill("obs64.exe")
     ensure_obs_audio_config()
     ensure_obs_scene()
+    # Disconnected RDP session renders black (2026-12-14 _6 test).
+    # Transfer session to console so display stays live unattended.
+    try:
+        sess = os.environ.get("SESSIONNAME", "")
+        if sess:
+            r = subprocess.run(["tscon", sess, "/dest:console"],
+                               capture_output=True, text=True, timeout=30)
+            log.info("tscon %s -> console: rc=%s %s", sess, r.returncode,
+                     (r.stderr or r.stdout or "").strip()[:200])
+            time.sleep(5)
+    except Exception as e:
+        log.warning("tscon failed: %s", e)
     time.sleep(3)
     log.info("Starting OBS: %s", OBS_PATH)
     subprocess.Popen([str(OBS_PATH), "--startrecording", "--minimize-to-tray", "-m", "--profile", "Lakers", "--collection", "Lakers", "--disable-updater", "--disable-shutdown-check"],
