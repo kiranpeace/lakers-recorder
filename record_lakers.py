@@ -478,6 +478,17 @@ def ensure_obs_audio_config():
     wanted = {"DesktopDevice1": "disabled", "DesktopDevice2": "disabled",
               "AuxDevice1": "default", "AuxDevice2": "disabled",
               "AuxDevice3": "disabled", "AuxDevice4": "disabled"}
+    # Preserve an explicitly selected Mic/Aux device (Sai set CABLE
+    # Output by hand in OBS Settings 2026-12-14): forcing "default"
+    # would silently undo that if the Windows default input is ever
+    # something else (e.g. Remote Audio). Only fall back to "default"
+    # when Aux is missing or disabled.
+    for line in lines:
+        if "=" in line:
+            key, _, value = line.partition("=")
+            if key.strip() == "AuxDevice1" and value.strip() \
+                    and value.strip() != "disabled":
+                wanted["AuxDevice1"] = value.strip()
     out, section, seen = [], None, set()
     for line in lines:
         stripped = line.strip()
@@ -507,7 +518,8 @@ def ensure_obs_audio_config():
     try:
         ini.parent.mkdir(parents=True, exist_ok=True)
         ini.write_text("\n".join(out) + "\n", encoding="utf-8")
-        log.info("OBS audio pinned: Aux=default (CABLE Output), Desktop=disabled.")
+        log.info("OBS audio pinned: Aux=%s, Desktop=disabled.",
+                 wanted["AuxDevice1"])
     except OSError as e:
         log.warning("Could not write OBS profile %s: %s", ini, e)
 
