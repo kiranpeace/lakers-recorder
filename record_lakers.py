@@ -550,6 +550,13 @@ def ensure_obs_scene():
                     removed = {src.get("name") for src in data.get("sources", [])
                                if src.get("id") == "window_capture"
                                or src.get("versioned_id") == "window_capture"}
+                    # Audio sources with mixers=0 record silence despite
+                    # green meters (2026-12-14). Force all tracks on.
+                    for src in data.get("sources", []):
+                        if "audio" in str(src.get("id","")) or src.get("name") in ("Mic/Aux","Audio Input Capture"):
+                            src["mixers"] = 255
+                            src["muted"] = False
+                            src["volume"] = 1.0
                     if removed:
                         data["sources"] = [s for s in data.get("sources", [])
                                            if s.get("name") not in removed]
@@ -559,12 +566,9 @@ def ensure_obs_scene():
                                 src["settings"]["items"] = [
                                     i for i in items
                                     if i.get("name") not in removed]
-                        existing.write_text(json.dumps(data), encoding="utf-8")
-                        log.info("OBS scene kept; removed Window Capture "
-                                 "overlay source(s): %s", sorted(removed))
-                    else:
-                        log.info("OBS scene already has a display selected; "
-                                 "keeping it.")
+                    existing.write_text(json.dumps(data), encoding="utf-8")
+                    log.info("OBS scene kept; audio mixers forced on; "
+                             "removed Window Capture: %s", sorted(removed))
                     return
             except Exception:
                 pass
