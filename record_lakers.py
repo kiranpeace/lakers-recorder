@@ -567,7 +567,7 @@ def start_obs():
     ensure_obs_scene()
     time.sleep(3)
     log.info("Starting OBS: %s", OBS_PATH)
-    subprocess.Popen([str(OBS_PATH), "--startrecording", "--profile", "Lakers", "--collection", "Lakers", "--disable-updater", "--disable-shutdown-check"],
+    subprocess.Popen([str(OBS_PATH), "--startrecording", "--minimize-to-tray", "-m", "--profile", "Lakers", "--collection", "Lakers", "--disable-updater", "--disable-shutdown-check"],
                      cwd=str(OBS_PATH.parent),
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(10)
