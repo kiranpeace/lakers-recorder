@@ -607,6 +607,16 @@ def start_obs():
     # Transfer session to console so display stays live unattended.
     try:
         sess = os.environ.get("SESSIONNAME", "")
+        if not sess:
+            q = subprocess.run(["query", "user"], capture_output=True,
+                               text=True, timeout=30)
+            for line in q.stdout.splitlines():
+                parts = line.replace(">", " ").split()
+                # USERNAME SESSIONNAME ID STATE ...
+                if len(parts) >= 4 and parts[0].lower() == "administrator":
+                    sess = parts[2] if parts[2].isdigit() else parts[1]
+                    break
+            log.info("query user session: %r", sess)
         if sess:
             r = subprocess.run(["tscon", sess, "/dest:console"],
                                capture_output=True, text=True, timeout=30)
