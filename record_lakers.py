@@ -459,11 +459,10 @@ def ensure_playing(page, attempts=3):
 def ensure_obs_audio_config():
     """Pin OBS global audio before launch.
 
-    Desktop Audio must follow the Windows default output (CABLE Input on
-    the VM). Mic/Aux must be disabled: the default input is CABLE Output,
-    which carries the same game audio, so leaving Aux on would record the
-    commentary twice. The setup profile ships with no [Audio] section, so
-    write these keys explicitly every run (OBS may rewrite basic.ini).
+    Game audio plays to CABLE Input; OBS cannot loopback-capture that
+    endpoint, so capture it as Mic/Aux from the default input (CABLE
+    Output). Desktop Audio disabled to avoid double/empty track
+    (2026-12-14: recording had video, no audio).
     """
     ini = Path(os.path.expandvars(
         r"%APPDATA%\obs-studio\basic\profiles\Lakers\basic.ini"))
@@ -473,8 +472,8 @@ def ensure_obs_audio_config():
     except OSError as e:
         log.warning("Could not read OBS profile %s: %s", ini, e)
         return
-    wanted = {"DesktopDevice1": "default", "DesktopDevice2": "disabled",
-              "AuxDevice1": "disabled", "AuxDevice2": "disabled",
+    wanted = {"DesktopDevice1": "disabled", "DesktopDevice2": "disabled",
+              "AuxDevice1": "default", "AuxDevice2": "disabled",
               "AuxDevice3": "disabled", "AuxDevice4": "disabled"}
     out, section, seen = [], None, set()
     for line in lines:
@@ -505,7 +504,7 @@ def ensure_obs_audio_config():
     try:
         ini.parent.mkdir(parents=True, exist_ok=True)
         ini.write_text("\n".join(out) + "\n", encoding="utf-8")
-        log.info("OBS audio pinned: Desktop=default (CABLE Input), Aux=disabled.")
+        log.info("OBS audio pinned: Aux=default (CABLE Output), Desktop=disabled.")
     except OSError as e:
         log.warning("Could not write OBS profile %s: %s", ini, e)
 
