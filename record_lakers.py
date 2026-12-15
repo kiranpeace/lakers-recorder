@@ -287,6 +287,8 @@ def play_replay(game):
                 try:
                     page.bring_to_front()
                     page.evaluate("""() => { const v=document.querySelector('video');
+                        if (v) { v.muted=false; v.volume=1.0; }""")
+                    page.evaluate("""() => { const v=document.querySelector('video');
                         if (v && v.requestFullscreen) v.requestFullscreen(); }""")
                     page.wait_for_timeout(2000)
                 except Exception as e:
