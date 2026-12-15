@@ -291,8 +291,6 @@ def play_replay(game):
                         v.muted=false; v.volume=1.0;
                         return 'muted='+v.muted+' volume='+v.volume; }""")
                     log.info("Video audio state: %s", state)
-                    page.evaluate("""() => { const v=document.querySelector('video');
-                        if (v && v.requestFullscreen) v.requestFullscreen(); }""")
                     page.wait_for_timeout(2000)
                 except Exception as e:
                     log.warning("Fullscreen/foreground failed: %s", e)
