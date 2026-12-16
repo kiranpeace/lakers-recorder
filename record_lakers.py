@@ -478,14 +478,13 @@ def ensure_obs_audio_config():
     except OSError as e:
         log.warning("Could not read OBS profile %s: %s", ini, e)
         return
-    # 720p output + ultrafast preset: 4-vCPU VM, no GPU; 1080p x264
-    # saturated CPU (73% in OBS alone) and recordings were jerky.
-    # Analysis models downsample frames anyway; smooth 720p beats
-    # jerky 1080p for player tracking.
+    # 540p output + ultrafast preset: 4-vCPU VM, no GPU; 720p still
+    # jerky in unattended Dec 16 run. Analysis models downsample
+    # frames anyway; smooth 540p beats jerky 720p for tracking.
     sections = {"Audio": {"DesktopDevice1": "default", "DesktopDevice2": "disabled",
               "AuxDevice1": "default", "AuxDevice2": "disabled",
               "AuxDevice3": "disabled", "AuxDevice4": "disabled"},
-                "Video": {"OutputCX": "1280", "OutputCY": "720", "FPSCommon": "20"}}
+                "Video": {"OutputCX": "960", "OutputCY": "540", "FPSCommon": "20"}}
     wanted = sections["Audio"]
     # Preserve an explicitly selected Mic/Aux device (Sai set CABLE
     # Output by hand in OBS Settings 2026-12-14): forcing "default"
@@ -537,9 +536,9 @@ def ensure_obs_audio_config():
         except Exception:
             cur = {}
         cur.update({"preset": "ultrafast", "rate_control": "CBR",
-                    "bitrate": 6000})
+                    "bitrate": 3500})
         enc.write_text(json.dumps(cur), encoding="utf-8")
-        log.info("OBS encoder: x264 ultrafast CBR 6000, output 1280x720.")
+        log.info("OBS encoder: x264 ultrafast CBR 3500, output 960x540.")
     except OSError as e:
         log.warning("Could not write OBS profile %s: %s", ini, e)
 
@@ -711,7 +710,7 @@ def move_to_drive(src, game):
 
 
 # ------------------------------------------------------------------ main ----
-VERSION = "2026-12-15g"
+VERSION = "2026-12-16h"
 
 def main():
     import argparse
