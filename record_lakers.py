@@ -611,6 +611,26 @@ def start_obs():
     log.info("OBS launched; recording should be running.")
 
 
+def transfer_to_console():
+    """Move RDP session to console so desktop keeps rendering unattended.
+    Window Capture froze ~30s after plain RDP disconnect (2026-12-15 test,
+    audio continued); console session keeps a screen attached."""
+    try:
+        out = subprocess.run(["query", "user"], capture_output=True, text=True).stdout
+        sid = None
+        for line in out.splitlines():
+            parts = line.replace(">", " ").split()
+            # USERNAME SESSIONNAME ID STATE ...
+            if len(parts) >= 4 and parts[2].isdigit() and parts[1].lower().startswith("rdp"):
+                sid = parts[2]; break
+        if not sid:
+            log.info("No RDP session to transfer (already console?).")
+            return
+        log.info("Transferring session %s to console...", sid)
+        subprocess.run(["tscon", sid, "/dest:console"], capture_output=True, text=True)
+    except Exception as e:
+        log.warning("Console transfer failed: %s", e)
+
 def stop_obs():
     log.info("Stopping OBS...")
     subprocess.run(["taskkill", "/IM", "obs64.exe"],
@@ -658,7 +678,7 @@ def move_to_drive(src, game):
 
 
 # ------------------------------------------------------------------ main ----
-VERSION = "2026-12-15a"
+VERSION = "2026-12-15b"
 
 def main():
     import argparse
@@ -731,6 +751,8 @@ def main():
         return 2
 
     start_obs()
+    time.sleep(5)
+    transfer_to_console()
     log.info("Recording for %d seconds...", record_seconds)
     time.sleep(record_seconds)
     stop_obs()
