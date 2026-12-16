@@ -289,7 +289,8 @@ def play_replay(game):
                     state = page.evaluate("""() => { const v=document.querySelector('video');
                         if (!v) return 'no video';
                         v.muted=false; v.volume=1.0;
-                        return 'muted='+v.muted+' volume='+v.volume; }""")
+                        v.scrollIntoView({block:'center'});
+                        return 'muted='+v.muted+' volume='+v.volume+' scrolled'; }""")
                     log.info("Video audio state: %s", state)
                     page.wait_for_timeout(2000)
                 except Exception as e:
@@ -678,7 +679,7 @@ def move_to_drive(src, game):
 
 
 # ------------------------------------------------------------------ main ----
-VERSION = "2026-12-15b"
+VERSION = "2026-12-15c"
 
 def main():
     import argparse
