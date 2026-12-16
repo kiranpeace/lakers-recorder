@@ -289,7 +289,7 @@ def play_replay(game):
                     state = page.evaluate("""() => { const v=document.querySelector('video');
                         if (!v) return 'no video';
                         v.muted=false; v.volume=1.0;
-                        v.scrollIntoView({block:'center'}); window.scrollBy(0,180);
+                        v.scrollIntoView({block:'center'}); window.scrollBy(0,90);
                         return 'muted='+v.muted+' volume='+v.volume+' scrolled'; }""")
                     log.info("Video audio state: %s", state)
                     page.wait_for_timeout(2000)
@@ -485,7 +485,7 @@ def ensure_obs_audio_config():
     sections = {"Audio": {"DesktopDevice1": "default", "DesktopDevice2": "disabled",
               "AuxDevice1": "default", "AuxDevice2": "disabled",
               "AuxDevice3": "disabled", "AuxDevice4": "disabled"},
-                "Video": {"OutputCX": "1280", "OutputCY": "720", "FPSCommon": "24"}}
+                "Video": {"OutputCX": "1280", "OutputCY": "720", "FPSCommon": "20"}}
     wanted = sections["Audio"]
     # Preserve an explicitly selected Mic/Aux device (Sai set CABLE
     # Output by hand in OBS Settings 2026-12-14): forcing "default"
@@ -696,7 +696,7 @@ def move_to_drive(src, game):
 
 
 # ------------------------------------------------------------------ main ----
-VERSION = "2026-12-15e"
+VERSION = "2026-12-15f"
 
 def main():
     import argparse
