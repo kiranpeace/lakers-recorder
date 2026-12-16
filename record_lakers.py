@@ -478,9 +478,15 @@ def ensure_obs_audio_config():
     except OSError as e:
         log.warning("Could not read OBS profile %s: %s", ini, e)
         return
-    wanted = {"DesktopDevice1": "default", "DesktopDevice2": "disabled",
+    # 720p output + ultrafast preset: 4-vCPU VM, no GPU; 1080p x264
+    # saturated CPU (73% in OBS alone) and recordings were jerky.
+    # Analysis models downsample frames anyway; smooth 720p beats
+    # jerky 1080p for player tracking.
+    sections = {"Audio": {"DesktopDevice1": "default", "DesktopDevice2": "disabled",
               "AuxDevice1": "default", "AuxDevice2": "disabled",
-              "AuxDevice3": "disabled", "AuxDevice4": "disabled"}
+              "AuxDevice3": "disabled", "AuxDevice4": "disabled"},
+                "Video": {"OutputCX": "1280", "OutputCY": "720"}}
+    wanted = sections["Audio"]
     # Preserve an explicitly selected Mic/Aux device (Sai set CABLE
     # Output by hand in OBS Settings 2026-12-14): forcing "default"
     # would silently undo that if the Windows default input is ever
@@ -496,33 +502,44 @@ def ensure_obs_audio_config():
     for line in lines:
         stripped = line.strip()
         if stripped.startswith("[") and stripped.endswith("]"):
-            if section == "Audio":
-                for k, v in wanted.items():
-                    if k not in seen:
+            if section in sections:
+                for k, v in sections[section].items():
+                    if (section, k) not in seen:
                         out.append(f"{k}={v}")
             section = stripped[1:-1]
             out.append(line)
             continue
-        if section == "Audio" and "=" in line:
+        if section in sections and "=" in line:
             key = line.split("=", 1)[0].strip()
-            if key in wanted:
-                out.append(f"{key}={wanted[key]}")
-                seen.add(key)
+            if key in sections[section]:
+                out.append(f"{key}={sections[section][key]}")
+                seen.add((section, key))
                 continue
         out.append(line)
-    if section == "Audio":
-        for k, v in wanted.items():
-            if k not in seen:
+    if section in sections:
+        for k, v in sections[section].items():
+            if (section, k) not in seen:
                 out.append(f"{k}={v}")
-    elif "Audio" not in [l.strip().strip("[]") for l in lines
-                         if l.strip().startswith("[")]:
-        out.append("[Audio]")
-        out.extend(f"{k}={v}" for k, v in wanted.items())
+    present = [l.strip().strip("[]") for l in lines
+               if l.strip().startswith("[")]
+    for sec, kv in sections.items():
+        if sec not in present:
+            out.append(f"[{sec}]")
+            out.extend(f"{k}={v}" for k, v in kv.items())
     try:
         ini.parent.mkdir(parents=True, exist_ok=True)
         ini.write_text("\n".join(out) + "\n", encoding="utf-8")
         log.info("OBS audio pinned: Aux=%s, Desktop=default.",
                  wanted["AuxDevice1"])
+        enc = ini.parent / "recordEncoder.json"
+        try:
+            cur = json.loads(enc.read_text(encoding="utf-8")) if enc.exists() else {}
+        except Exception:
+            cur = {}
+        cur.update({"preset": "ultrafast", "rate_control": "CBR",
+                    "bitrate": 6000})
+        enc.write_text(json.dumps(cur), encoding="utf-8")
+        log.info("OBS encoder: x264 ultrafast CBR 6000, output 1280x720.")
     except OSError as e:
         log.warning("Could not write OBS profile %s: %s", ini, e)
 
@@ -679,7 +696,7 @@ def move_to_drive(src, game):
 
 
 # ------------------------------------------------------------------ main ----
-VERSION = "2026-12-15c"
+VERSION = "2026-12-15d"
 
 def main():
     import argparse
