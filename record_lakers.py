@@ -638,9 +638,24 @@ def transfer_to_console():
         sid = None
         for line in out.splitlines():
             parts = line.replace(">", " ").split()
-            # USERNAME SESSIONNAME ID STATE ...
-            if len(parts) >= 4 and parts[2].isdigit() and parts[1].lower().startswith("rdp"):
-                sid = parts[2]; break
+            # USERNAME SESSIONNAME ID STATE ... -- but a DISCONNECTED
+            # session has no SESSIONNAME, so columns shift left:
+            # "administrator  2  Disc  ..." The old parser required
+            # parts[1] to start with "rdp", so a run that STARTS while
+            # disconnected (the real unattended/Barbados case) never
+            # transferred and the desktop stayed unrendered. Take the
+            # first numeric token as the session ID for our user,
+            # unless the session is already on console.
+            if not parts or parts[0].lower() != "administrator":
+                continue
+            if any(p.lower() == "console" for p in parts):
+                continue
+            for p in parts[1:]:
+                if p.isdigit():
+                    sid = p
+                    break
+            if sid:
+                break
         if not sid:
             log.info("No RDP session to transfer (already console?).")
             return
@@ -696,7 +711,7 @@ def move_to_drive(src, game):
 
 
 # ------------------------------------------------------------------ main ----
-VERSION = "2026-12-15f"
+VERSION = "2026-12-15g"
 
 def main():
     import argparse
@@ -729,7 +744,15 @@ def main():
         for back in (1, 2, 3):
             day = date.today() - timedelta(days=back)
             cand = target_game(schedule, day)
-            if cand and not already_recorded(cand["date"]):
+            # One-time recovery (2026-12-16 run only): the Dec 14 New
+            # Orleans recording completed blank+silent while RDP was
+            # disconnected, so it was marked recorded and the lookback
+            # would skip it forever. Re-record it tonight -- this is
+            # also the first truly unattended (never-reconnect) proof
+            # before the Dec 16 Minnesota game and Barbados week.
+            force_retry = (date.today().isoformat() == "2026-12-16"
+                           and cand and cand["date"] == "2026-12-14")
+            if cand and (force_retry or not already_recorded(cand["date"])):
                 game = cand
                 break
         if not game:
@@ -739,11 +762,17 @@ def main():
     log.info("Target game: %s LAL %s %s (tip-off %s PT)",
              game["date"], "vs" if game["home"] else "@", game["opp"],
              game["tipoff_pt"])
-    if already_recorded(game["date"]) and not args.test:
+    force_retry = (date.today().isoformat() == "2026-12-16"
+                   and game["date"] == "2026-12-14" and not args.date)
+    if already_recorded(game["date"]) and not args.test and not force_retry:
         log.info("Game %s already recorded -- skipping.", game["date"])
         return 0
 
     record_seconds = TEST_RECORD_SECONDS if args.test else FULL_RECORD_SECONDS
+    # Transfer to console BEFORE launching Chrome, so a run that starts
+    # while RDP is disconnected renders from the first frame. The
+    # post-OBS call below is then a no-op safety net.
+    transfer_to_console()
     close_chrome_gracefully()
 
     start_ts = time.time()
