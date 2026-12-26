@@ -231,9 +231,151 @@ def signin_mode():
 
 
 # ------------------------------------------------------- playback (browser) --
-def play_replay(game):
-    """Open the Lakers schedule page in Chrome, find yesterday's game, open its
-    replay and press Play. Returns True if a video element looks playing."""
+"""Recorder preflight and monitoring. Included inline by build_recorder.py."""
+import hashlib
+import re
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+
+def stream_digest(file):
+    checksum=hashlib.sha256()
+    for block in iter(lambda:file.read(1024*1024),b''):
+        checksum.update(block)
+    return checksum.hexdigest()
+
+
+def exact_link(urls, opponent, home):
+    teams = opponent+'-vs-lal' if home else 'lal-vs-'+opponent
+    candidates = {}
+    for href in urls:
+        if href.startswith('/'):
+            href = 'https://www.nba.com'+href
+        u = urlsplit(href)
+        m = re.fullmatch('/game/'+re.escape(teams)+r'-(00[0-9]{8})/?', u.path)
+        if u.scheme == 'https' and u.netloc == 'www.nba.com' and m:
+            candidates.setdefault(m[1], []).append(href)
+    if len(candidates) != 1:
+        return None
+    return max(next(iter(candidates.values())),key=lambda u: 'watchFullGame' in u)
+
+
+def viable(sample):
+    return (sample and sample['clear'] and sample['width']>=480 and sample['height']>=200
+            and sample['playing'] and 48*60 <= sample['length'] <= 5*3600
+            and 0 <= sample['at'] <= sample['length'] and sample['rate']==1)
+
+
+def advances(before, after, elapsed):
+    return (viable(before) and viable(after) and elapsed>0
+            and abs(after['length']-before['length'])<=2
+            and max(1,elapsed*.45) <= after['at']-before['at'] <= elapsed*1.3+1)
+
+
+def sample_video(page, video, game_id):
+    if not re.search(r'-'+re.escape(game_id)+r'/?$',urlsplit(page.url).path):
+        return None
+    if urlsplit(page.url).netloc != 'www.nba.com':
+        return None
+    return video.evaluate("""v => {
+      const b=v.getBoundingClientRect();
+      const points=[.22,.5,.78];
+      const clear=points.every(x=>points.every(y=>{
+        const target=document.elementFromPoint(b.left+b.width*x,b.top+b.height*y);
+        return target && (target===v || v.contains(target));
+      }));
+      return {width:b.width,height:b.height,at:v.currentTime,rate:v.playbackRate,
+              playing:!v.paused&&!v.ended&&v.readyState>=3,ended:v.ended,
+              length:Number.isFinite(v.duration)?v.duration:0,
+              clear:clear && !document.hidden && getComputedStyle(v).visibility==='visible'};
+    }""")
+
+
+def check_start(page, game_id):
+    # A progressing recap, an obscured player or a resume at halftime is not a full replay.
+    for video in page.query_selector_all('video'):
+        try:
+            video.scroll_into_view_if_needed(timeout=3000)
+            page.wait_for_timeout(3500)
+            first = sample_video(page, video, game_id)
+            if not viable(first) or first['at']>150:
+                continue
+            start = time.monotonic()
+            page.wait_for_timeout(4500)
+            second = sample_video(page, video, game_id)
+            if advances(first,second,time.monotonic()-start):
+                return video,second
+        except Exception:
+            continue
+    return None,None
+
+
+def stable_file(folder, prior, observe=12, wait=time.sleep):
+    previous=None
+    for _ in range(observe):
+        fresh=[p for p in folder.iterdir() if p.suffix.lower() in ('.mkv','.mp4')
+               and p not in prior and p.is_file() and not p.is_symlink()]
+        if len(fresh)>1:
+            raise ValueError('Ambiguous OBS outputs')
+        if fresh:
+            p=fresh[0]
+            s=p.stat()
+            key=(p,s.st_size,s.st_mtime_ns)
+            if key==previous and s.st_size>0:
+                return p
+            previous=key
+        else:
+            previous=None
+        wait(5)
+    raise ValueError('No stable new OBS output')
+
+
+def record_guarded(page, game_id, duration, test):
+    video,previous=check_start(page,game_id)
+    if not video:
+        log.error('No visible full replay advancing on target page')
+        return None
+    folder=RECORD_DIR
+    prior=set(folder.iterdir())
+    last=time.monotonic()
+    original_time=previous['at']
+    misses=0
+    complete=False
+    try:
+        start_obs()
+        transfer_to_console()
+        until=last+duration
+        while time.monotonic()<until:
+            time.sleep(min(25,max(0,until-time.monotonic())))
+            current=sample_video(page,video,game_id)
+            now=time.monotonic()
+            if not current or abs(current['length']-previous['length'])>2:
+                raise ValueError('Replay identity changed')
+            if current['ended'] and current['at']>=current['length']-2:
+                complete=(current['at']-original_time >= 46*60 and
+                          current['at']-previous['at']<=now-last+3 and misses==0)
+                break
+            if now-last<2:
+                break
+            if advances(previous,current,now-last):
+                misses=0
+                previous,last=current,now
+            else:
+                misses+=1
+                if misses>=3:
+                    raise ValueError('Player stalled or covered for three checks')
+    finally:
+        stop_obs()
+    if not complete and not test:
+        raise ValueError('Replay end not verified. Keep partial file out of Drive')
+    output=stable_file(folder,prior)
+    if output.stat().st_size < (1000000 if test else 100000000):
+        raise ValueError('OBS output too small')
+    return output
+
+
+def play_replay(game, duration, test):
     from playwright.sync_api import sync_playwright
 
     opp = game["opp"]
@@ -246,12 +388,16 @@ def play_replay(game):
         page = ctx.new_page()
         try:
             game_href = None
-            for url in (f"https://www.nba.com/games?date={game['date']}", SCHEDULE_URL):
+            for url in (f"https://www.nba.com/games?date={game['date']}",):
                 page.goto(url, timeout=60000)
                 page.wait_for_timeout(8000)
                 page.screenshot(path=str(LOG_DIR / "01-schedule.png"))
                 dismiss_banners(page)
-                game_href = find_game_link(page, opp, names)
+                if page.url != url:
+                    continue
+                game_href = exact_link(
+                    [(a.get_attribute('href') or '') for a in page.query_selector_all("a[href*='/game/']")],
+                    TRICODES.get(opp, opp.lower()),game['home'])
                 if game_href:
                     break
 
@@ -283,23 +429,13 @@ def play_replay(game):
                 log.error("Still not playing. If 04-playing.png shows a "
                           "sign-in form, run: record_lakers.bat --signin")
             page.screenshot(path=str(LOG_DIR / "04-playing.png"))
-            if playing:
-                try:
-                    page.bring_to_front()
-                    state = page.evaluate("""() => { const v=document.querySelector('video');
-                        if (!v) return 'no video';
-                        v.muted=false; v.volume=1.0;
-                        v.scrollIntoView({block:'center'}); window.scrollBy(0,90);
-                        return 'muted='+v.muted+' volume='+v.volume+' scrolled'; }""")
-                    log.info("Video audio state: %s", state)
-                    page.wait_for_timeout(2000)
-                except Exception as e:
-                    log.warning("Fullscreen/foreground failed: %s", e)
-            return playing
+            if not playing:
+                return None
+            page.bring_to_front()
+            gid=urlsplit(game_href).path.rstrip('/').split('-')[-1]
+            return record_guarded(page,gid,duration,test)
         finally:
-            # Leave Chrome open and playing; OBS captures the screen.
-            # (Do NOT close the browser here.)
-            pass
+            page.close()
 
 
 def dismiss_banners(page):
@@ -315,147 +451,20 @@ def dismiss_banners(page):
             pass
 
 
-def find_game_link(page, opp, names):
-    """Return the href of the game page for the opponent, or None.
-    Deterministic first: URL slug <tri>-vs-lal / lal-vs-<tri>. Fallback:
-    full opponent names with word boundaries (never short codes like NO/MIN
-    as substrings -- they match inside unrelated words)."""
-    import re
-    tri = TRICODES.get(opp, opp.lower())
-    links = page.query_selector_all("a[href*='/game/']")
-    log.info("Found %d /game/ links on the page", len(links))
-    hrefs = []
-    for a in links:
-        try:
-            href = a.get_attribute("href") or ""
-            if href.startswith("/"):
-                href = "https://www.nba.com" + href
-            hrefs.append((a, href))
-        except Exception:
-            continue
-    slug = [h for _, h in hrefs
-            if f"/game/{tri}-vs-lal-" in h or f"/game/lal-vs-{tri}-" in h]
-    for h in slug:
-        if "watchFullGame" in h:
-            log.info("Slug match: %s", h)
-            return h
-    if slug:
-        log.info("Slug match: %s", slug[0])
-        return slug[0]
-    matches = []
-    for a, href in hrefs:
-        try:
-            text = (a.inner_text() or "").strip()
-            row = a.evaluate(
-                "el => { const r = el.closest('tr,li,div[class*=game],article'); "
-                "return r ? r.innerText.slice(0, 300) : ''; }")
-            hay = f"{text} {row}"
-            if any(re.search(r"\b" + re.escape(n) + r"\b", hay, re.I) for n in names):
-                log.info("Name match: %r", hay[:120].replace("\n", " | "))
-                matches.append(href)
-        except Exception:
-            continue
-    for h in matches:
-        if "watchFullGame" in h:
-            return h
-    return matches[0] if matches else None
-
-
-def video_states(page):
-    """[(frame, element, is_playing)] for every <video> on page + iframes."""
-    out = []
-    for frame in page.frames:
-        try:
-            for v in frame.query_selector_all("video"):
-                try:
-                    playing = v.evaluate(
-                        "v => !v.paused && !v.ended && v.readyState > 2")
-                except Exception:
-                    playing = False
-                out.append((frame, v, playing))
-        except Exception:
-            continue
-    return out
-
-
-def ensure_playing(page, attempts=3):
-    """Try to get the replay playing. Returns True if a video looks playing."""
-    for attempt in range(1, attempts + 1):
-        vids = video_states(page)
-        log.info("Attempt %d: %d video element(s), playing=%s",
-                 attempt, len(vids), [v[2] for v in vids])
-        if any(v[2] for v in vids):
-            log.info("Video is playing.")
-            return True
-        if not vids:
-            for label in ("Watch Full Game", "Full Game Replay", "Watch Replay"):
-                try:
-                    el = page.get_by_text(label, exact=False).first
-                    if el.is_visible(timeout=1500):
-                        el.click(timeout=3000)
-                        log.info("Clicked %r", label)
-                        page.wait_for_timeout(12000)
-                        break
-                except Exception:
-                    pass
-        if not vids:
-            for sel in ("button[aria-label*='Play' i]", "[aria-label*='play' i]",
-                        "button:has-text('Watch Full Game')"):
-                try:
-                    el = page.locator(sel).first
-                    if el.is_visible(timeout=1200):
-                        el.click(timeout=3000)
-                        log.info("Clicked play selector %s", sel)
-                        page.wait_for_timeout(12000)
-                        break
-                except Exception:
-                    pass
-        if not vids:
-            try:
-                info = page.evaluate("""() => {
-                  const out = [];
-                  for (const [x,y] of [[960,605],[960,540],[960,650]]) {
-                    const el = document.elementFromPoint(x,y);
-                    if (!el) continue;
-                    out.push(x+','+y+' '+(el.tagName||'')+' '+(el.className&&el.className.baseVal!==undefined?el.className.baseVal:el.className||''));
-                    const t = el.closest ? (el.closest('button,a,[role=button]') || el) : el;
-                    t.dispatchEvent(new MouseEvent('mousedown',{bubbles:true}));
-                    t.dispatchEvent(new MouseEvent('mouseup',{bubbles:true}));
-                    t.dispatchEvent(new MouseEvent('click',{bubbles:true}));
-                  }
-                  return out.join(' ; ');
-                }""")
-                log.info("elementFromPoint: %s", info)
-                page.mouse.click(960, 605)
-                log.info("JS elementFromPoint click at hero centre")
-                page.wait_for_timeout(15000)
-            except Exception as e:
-                log.warning("JS click failed: %s", e)
-        # Click the middle of the biggest video element, else screen centre.
-        try:
-            if vids:
-                box = vids[0][1].bounding_box()
-                if box:
-                    page.mouse.click(box["x"] + box["width"] / 2,
-                                     box["y"] + box["height"] / 2)
-                else:
-                    page.mouse.click(960, 605)
-            else:
-                page.mouse.click(960, 605)
-            page.wait_for_timeout(3000)
-            # Only press Space if the click did NOT already start
-            # playback -- click-then-Space unconditionally double-toggles
-            # (play, then pause) and every retry repeats it.
-            if not any(v[2] for v in video_states(page)):
-                page.keyboard.press("Space")
-            page.wait_for_timeout(5000)
-        except Exception as e:
-            log.warning("Click attempt %d failed: %s", attempt, e)
-    vids = video_states(page)
-    if any(v[2] for v in vids):
+def ensure_playing(page):
+    def ready():
+        for v in page.query_selector_all('video'):
+            if v.evaluate("v=>!v.paused && !v.ended && v.duration>=2880 && Number.isFinite(v.duration)"):
+                return True
+        return False
+    if ready():
         return True
-    log.warning("Could not confirm the video is playing -- recording anyway; "
-                "check 04-playing.png in the morning.")
+    for label in ("Watch Full Game","Full Game Replay","Watch Replay"):
+        button=page.get_by_text(label, exact=True).first
+        if button.is_visible():
+            button.click(timeout=3000)
+            page.wait_for_timeout(10000)
+            return ready()
     return False
 
 
@@ -710,7 +719,7 @@ def move_to_drive(src, game):
 
 
 # ------------------------------------------------------------------ main ----
-VERSION = "2026-12-16h"
+VERSION = "2026-12-25-guard1"
 
 def main():
     import argparse
@@ -774,10 +783,9 @@ def main():
     transfer_to_console()
     close_chrome_gracefully()
 
-    start_ts = time.time()
     try:
-        playing = play_replay(game)
-        log.info("Playback check: playing=%s", playing)
+        rec = play_replay(game, record_seconds, args.test)
+        log.info("Guarded capture returned a file: %s", bool(rec))
     except Exception as e:
         log.exception("Browser step failed: %s", e)
         try:
@@ -786,45 +794,25 @@ def main():
             pass
         return 2
 
-    if not playing:
-        # Do NOT record 3 hours of a dead/paused page and do NOT mark the
-        # game recorded. Bail out; the 3-day lookback above retries it on
-        # a later night, when the replay may actually be up (national
-        # games, e.g. ESPN/ABC, only reach League Pass at 6am ET the
-        # next day — after a 2am PT run).
-        log.error("Playback not confirmed for %s -- not recording, not "
-                  "marking as done. Will retry on a later night.", game["date"])
-        return 2
-
-    start_obs()
-    time.sleep(5)
-    transfer_to_console()
-    log.info("Recording for %d seconds...", record_seconds)
-    time.sleep(record_seconds)
-    stop_obs()
-    # Close Chrome gracefully so any rotated NBA session cookies are
-    # flushed to the profile for tomorrow night's unattended run.
-    close_chrome_gracefully()
-
-    # OBS profile records MKV (crash-safe); accept MKV or MP4 as soon as
-    # the file appears and stops growing, instead of waiting out a remux
-    # that is not configured.
-    last_size = -1
-    for _ in range(12):
-        f = newest_recording(datetime.fromtimestamp(start_ts))
-        if f:
-            size = f.stat().st_size
-            if size == last_size and size > 0:
-                break
-            last_size = size
-        time.sleep(5)
-    rec = newest_recording(datetime.fromtimestamp(start_ts))
+    finally:
+        close_chrome_gracefully()
     if not rec:
-        log.error("No recording found in %s -- check OBS output settings.", RECORD_DIR)
-        return 3
+        log.error("No verified replay. Leave eligible for the next scheduled retry.")
+        return 2
+    if args.test:
+        log.info("Test output retained outside the game inbox.")
+        return 0
+    with rec.open("rb") as f:
+        checksum=stream_digest(f)
     dest = move_to_drive(rec, game)
-    if not args.test:
-        mark_recorded(game["date"])
+    with dest.open("rb") as f:
+        if stream_digest(f)!=checksum:
+            raise ValueError("Transferred file changed")
+    with dest.with_suffix(dest.suffix+".capture.json").open("x",encoding="utf8") as f:
+        json.dump(dict(date=game["date"],opp=TRICODES.get(game["opp"],game["opp"]).upper(),home=game["home"],file=dest.name,
+                       sha256=checksum,size=dest.stat().st_size,version=VERSION,
+                       status="awaiting_cloud_check"),f)
+    mark_recorded(game["date"])
     log.info("Done. File: %s", dest)
     return 0
 
