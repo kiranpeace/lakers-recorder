@@ -699,14 +699,22 @@ def newest_recording(since):
 
 def move_to_drive(src, game):
     DRIVE_DIR.mkdir(parents=True, exist_ok=True)
+    # Use only the existing synchronized folder. Never create a duplicate with a different Drive ID.
+    inbox = DRIVE_DIR / "LLAF Incoming"
+    folder = DRIVE_DIR
+    if "2026-12-25" <= game["date"] <= "2027-01-19" and datetime.utcnow() < datetime(2027, 1, 20, 15, 0):
+        if inbox.is_dir():
+            folder = inbox
+        else:
+            log.warning("LLAF Incoming unavailable. Keeping capture in the original Drive folder.")
     tag = "vs" if game["home"] else "@"
-    dest = DRIVE_DIR / f"{game['date']}_LAL-{tag}-{game['opp']}{src.suffix}"
+    dest = folder / f"{game['date']}_LAL-{tag}-{game['opp']}{src.suffix}"
     # Never overwrite an earlier file: repeated tests all landed on
     # _2 and clobbered each other (2026-12-14), so a stale Drive copy
     # could be checked by mistake. Walk _2, _3, ... to a free name.
     n = 2
     while dest.exists():
-        dest = DRIVE_DIR / f"{game['date']}_LAL-{tag}-{game['opp']}_{n}{src.suffix}"
+        dest = folder / f"{game['date']}_LAL-{tag}-{game['opp']}_{n}{src.suffix}"
         n += 1
     size_gb = src.stat().st_size / 1e9
     log.info("Moving %s (%.2f GB) -> %s", src.name, size_gb, dest)
@@ -719,7 +727,7 @@ def move_to_drive(src, game):
 
 
 # ------------------------------------------------------------------ main ----
-VERSION = "2026-12-25-guard1"
+VERSION = "2026-12-25-inbox1"
 
 def main():
     import argparse
