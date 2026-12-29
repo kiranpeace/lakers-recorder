@@ -491,6 +491,11 @@ def ensure_playing(page):
             except Exception:
                 pass
     log.info("ensure_playing final video states: %s", states())
+    try:
+        cands=page.evaluate("""() => [...document.querySelectorAll('a,button')].map(e=>({t:(e.innerText||e.getAttribute('aria-label')||'').trim().slice(0,60),h:e.href||''})).filter(x=>/watch|replay|full game|league pass/i.test(x.t+' '+x.h)).slice(0,30)""")
+        log.info("Watch candidates: %s", cands)
+    except Exception as e:
+        log.info("Watch candidates failed: %s", e)
     return ready()
 
 
@@ -753,7 +758,7 @@ def move_to_drive(src, game):
 
 
 # ------------------------------------------------------------------ main ----
-VERSION = "2026-12-28-playfix1"
+VERSION = "2026-12-28-playfix2"
 
 def main():
     import argparse
